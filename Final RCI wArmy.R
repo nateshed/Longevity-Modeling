@@ -2,8 +2,10 @@
 # Global-baseline (ARMY run)
 # ============================
 
+##In-file function, not saved to global environment
+
 run_rci_global_baseline_plus_army <- function(
-    infile_army = "C:/Users/nking/Documents/R/RCI/AYY_Species_Summary_All_with_years_plusArmy.csv",
+    infile_army = "FilePath",                           #<------ File path here
     root_out    = "RCI_outputs",
     subfolder   = "global_baseline_plus_army"
 ) {
@@ -28,23 +30,6 @@ run_rci_global_baseline_plus_army <- function(
   dir.create(out_dir_bystr_gb,   showWarnings = FALSE, recursive = TRUE)
   dir.create(plots_dir_bystr_gb, showWarnings = FALSE, recursive = TRUE)
   
-  # ============================
-  # >>> BEGIN: YOUR EXISTING PIPELINE (UNCHANGED) <<<
-  #
-  # Paste the WHOLE analysis you sent me *as-is* below this line.
-  # IMPORTANT: because we just rebound:
-  #   - infile            -> your colleague’s file
-  #   - out_dir_main      -> RCI_outputs/global_baseline_plus_army
-  #   - out_dir_bystr_gb  -> RCI_outputs/global_baseline_plus_army/by_storage_global_baseline
-  # every read/write in your code will now target the new folder, without touching your original outputs.
-  #
-  # You do NOT need to rename objects. They stay local to this function and won’t overwrite globals.
-  
-  # =========================================================
-  # BY-STORAGE with GLOBAL BASELINE (like max-year)
-  # =========================================================
-  # (Paste everything from:  "dat <- read_csv(infile, ...)" down to the end of your script.)
-  # Your helpers (collapse_by_year_storage, etc.) can be redefined here safely.
   
   dat <- readr::read_csv(infile, show_col_types = FALSE)
   # 0) LOAD + NORMALIZE + QA
@@ -1352,254 +1337,8 @@ run_rci_global_baseline_plus_army <- function(
   norm_map
   
   
-  
-  
-  
-  ###With GLM stats**** (only run this chunk or the chunk below, not both)      <- will need to swap code from GlobalBaseline script back in
-  # ========= OVERLAY PLOTS (GLOBAL baseline) — drop-in replacement =========
-  # Draw all storages per accession (except "Initial"), show global baseline & latest ≥ P70 markers
-  
-  # Guardrail: only allow these storage labels in plots
-  ALLOWED_STORAGES <- c("-18C", "5C", "Ambient", "Initial")
-  bad <- setdiff(unique(na.omit(dat$StoreDryCode)), ALLOWED_STORAGES)
-  if (length(bad)) {
-    stop(sprintf(
-      "Unexpected StoreDryCode(s): %s\nPlease fix these in the data before plotting.",
-      paste(sort(bad), collapse = ", ")
-    ))
-  }
-  
-  plots_dir_overlays <- file.path(out_dir_bystr_gb, "p70_plots_overlays_GLOBALbaseline")
-  dir.create(plots_dir_overlays, showWarnings = FALSE, recursive = TRUE)
-  
-  plot_accession_overlay_gb <- function(df, acc_rows) {
-    fam <- acc_rows$Family[1]
-    sp  <- acc_rows$TaxonName[1]
-    acc <- acc_rows$AcquisitionNum[1]
-    
-    base_year <- acc_rows$baseline_year[1]
-    base_viab <- acc_rows$baseline_viab[1]
-    thr       <- acc_rows$threshold[1]
-    
-    if (is.na(thr) || thr <= 0 || is.na(base_year) || is.na(base_viab) || base_viab <= 0) {
-      return(invisible(NULL))
-    }
-    
-    # Draw ALL storages (except Initial)
-    stor_list <- dat %>%
-      dplyr::filter(Family == fam, TaxonName == sp, AcquisitionNum == acc) %>%
-      dplyr::filter(!is.na(YearsDifference), !is.na(`%germin`)) %>%
-      dplyr::pull(StoreDryCode) %>% unique() %>% setdiff("Initial")
-    if (!length(stor_list)) return(invisible(NULL))
-    
-    pieces <- lapply(stor_list, function(stor) {
-      collapse_by_year_storage(df, fam, sp, acc, strategy = "max") %>%
-        dplyr::filter(StoreDryCode == stor) %>%
-        dplyr::mutate(
-          `%germin`       = as.numeric(`%germin`),
-          YearsDifference = as.numeric(YearsDifference),
-          `Number sown`   = as.numeric(`Number sown`),
-          `Number germin` = as.numeric(`Number germin`),
-          nongerm         = `Number sown` - `Number germin`,
-          prop            = pmin(pmax(`%germin` / 100, 0), 1)  # 0–1 for GLM
-        ) %>%
-        dplyr::arrange(YearsDifference)
-    })
-    sub_all <- dplyr::bind_rows(pieces)
-    if (!nrow(sub_all)) return(invisible(NULL))
-    
-    # Consistent colors/order
-    storage_levels <- c("-18C", "5C", "Ambient")
-    sub_all$StoreDryCode <- factor(sub_all$StoreDryCode, levels = storage_levels)
-    storage_colors <- c("-18C" = "#1b9e77", "5C" = "#d95f02", "Ambient" = "#7570b3")
-    
-    # Latest ≥ P70 join uses StoreDryCode
-    latest_tbl <- acc_rows %>% dplyr::select(StoreDryCode, max_year_meeting_p70)
-    sub_all <- sub_all %>%
-      dplyr::left_join(latest_tbl, by = "StoreDryCode") %>%
-      dplyr::mutate(
-        is_latest_ok = !is.na(max_year_meeting_p70) &
-          (YearsDifference == max_year_meeting_p70) &
-          (`%germin` >= thr)
-      )
-    
-    # Baseline marker (from scalars)
-    baseline_df <- data.frame(YearsDifference = base_year, g = base_viab)
-    
-    # GLM eligibility and caption
-    elig_glm <- sub_all %>%
-      dplyr::group_by(StoreDryCode) %>%
-      dplyr::summarise(
-        n    = dplyr::n(),
-        nyrs = dplyr::n_distinct(YearsDifference),
-        .groups = "drop"
-      ) %>%
-      dplyr::filter(n >= 3, nyrs >= 2) %>%
-      dplyr::pull(StoreDryCode) %>% as.character() %>% sort()
-    
-    glm_caption <- NULL
-    if (length(elig_glm)) {
-      out_lines <- list()
-      for (st in elig_glm) {
-        sub_st <- sub_all[sub_all$StoreDryCode == st, ]
-        m <- try(fit_probit_robust(sub_st), silent = TRUE)
-        if (!inherits(m, "try-error")) {
-          td <- broom::tidy(m)
-          slope <- td$estimate[td$term == "YearsDifference"]
-          pval  <- td$p.value[td$term == "YearsDifference"]
-          nobs  <- nrow(model.frame(m))
-          out_lines[[length(out_lines)+1]] <- sprintf("%s=%.3f (p=%.3g, n=%d)", st, slope, pval, nobs)
-        } else {
-          out_lines[[length(out_lines)+1]] <- sprintf("%s=n/a", st)
-        }
-      }
-      glm_caption <- paste0("Probit slope \u03B21 (per storage): ", paste(out_lines, collapse = "; "))
-    }
-    
-    storages_str <- paste(sort(unique(as.character(sub_all$StoreDryCode))), collapse = " \u00B7 ")
-    
-    p <- ggplot(sub_all, aes(x = YearsDifference, y = prop * 100, color = StoreDryCode)) +
-      { if (length(elig_glm))
-        geom_smooth(
-          data = dplyr::filter(sub_all, StoreDryCode %in% elig_glm),
-          aes(
-            x = YearsDifference,
-            y = prop,                 # fit on 0–1 (valid for binomial)
-            group = StoreDryCode,
-            color = StoreDryCode,
-            weight = `Number sown`    # optional: give more weight to larger tests
-          ),
-          method = "glm",
-          method.args = list(family = binomial(link = "probit")),
-          se = TRUE, alpha = 0.20, linewidth = 0.8,
-          inherit.aes = FALSE
-        )
-      } +
-      geom_line(aes(group = StoreDryCode), linewidth = 0.8, alpha = 0.9) +
-      geom_point(size = 2.6) +
-      geom_hline(yintercept = thr, linetype = "dashed", linewidth = 0.7, color = "grey30") +
-      annotate("text", x = Inf, y = thr, hjust = 1.02, vjust = -0.5,
-               label = paste0("P70 (global) = ", round(thr, 1), "%"),
-               size = 3.3, color = "grey30") +
-      # Markers
-      geom_point(data = baseline_df,
-                 aes(x = YearsDifference, y = g, shape = "Baseline"),
-                 inherit.aes = FALSE,
-                 size = 3.6, stroke = 1.1, fill = "white", color = "black") +
-      geom_point(data = dplyr::filter(sub_all, is_latest_ok),
-                 aes(x = YearsDifference, y = `%germin`, shape = "Latest \u2265 P70"),
-                 inherit.aes = FALSE,
-                 size = 3.6, stroke = 1.0, fill = "grey85", color = "black") +
-      scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0.02, 0.05))) +
-      scale_color_manual(values = storage_colors, name = "Storage", drop = FALSE) +
-      scale_shape_manual(values = c("Baseline" = 21, "Latest \u2265 P70" = 24),
-                         name = "Markers") +
-      labs(
-        title = paste0(sp, " \u2014 ", acc),
-        subtitle = paste0(
-          "GLOBAL baseline: ", round(base_viab, 1), "% at year ", base_year,
-          " | Storages: ", storages_str,
-          " | Triangles = latest \u2265 P70 (per storage)"
-        ),
-        x = "Years since collection", y = "Percent germination",
-        caption = glm_caption
-      ) +
-      theme_bw(base_size = 12) +
-      theme(
-        panel.grid.minor = element_blank(),
-        legend.position  = "right",
-        legend.title     = element_text(face = "bold"),
-        plot.title       = element_text(face = "bold"),
-        plot.subtitle    = element_text(color = "grey30")
-      )
-    
-    outfile <- file.path(
-      plots_dir_overlays,
-      paste0(gsub("[^A-Za-z0-9]+","_", sp), "_", acc, "_OVERLAY.png")
-    )
-    ggsave(outfile, plot = p, width = 9, height = 5.6, dpi = 220)
-    invisible(outfile)
-  }
-  
-  # Build accession groups (supporting rows, and ≥2 distinct years overall)
-  acc_groups <- support_flags_bystr_gb %>%
-    dplyr::filter(supports_storage_interval) %>%
-    dplyr::group_by(Family, TaxonName, AcquisitionNum) %>%
-    dplyr::group_modify(~{
-      yrs <- dat %>%
-        dplyr::filter(Family == .y$Family,
-                      TaxonName == .y$TaxonName,
-                      AcquisitionNum == .y$AcquisitionNum) %>%
-        dplyr::pull(YearsDifference) %>% unique()
-      if (length(yrs) < 2) dplyr::slice_head(.x, n = 0) else .x
-    }) %>%
-    dplyr::ungroup() %>%
-    dplyr::group_by(Family, TaxonName, AcquisitionNum) %>%
-    dplyr::group_split()
-  
-  invisible(lapply(acc_groups, function(g) plot_accession_overlay_gb(dat, g)))
-  message("Overlay plots saved to: ", plots_dir_overlays)
-  
-  
-  
-  
-  
-  # ---- GLM table for accession×storage series (unchanged) ----
-  glm_rows_bystr_gb <- list(); skips_bystr_gb <- list()
-  targets_bystr_gb <- support_flags_bystr_gb %>%
-    dplyr::filter(supports_storage_interval) %>%
-    dplyr::select(Family, TaxonName, AcquisitionNum, StoreDryCode,
-                  baseline_year, baseline_viab, threshold, max_year_meeting_p70)
-  
-  for (i in seq_len(nrow(targets_bystr_gb))) {
-    r <- targets_bystr_gb[i, ]
-    fam  <- r$Family; sp <- r$TaxonName; acc <- r$AcquisitionNum; stor <- r$StoreDryCode
-    
-    sub <- collapse_by_year_storage(dat, fam, sp, acc, strategy = "max") %>%
-      dplyr::filter(StoreDryCode == stor) %>%
-      dplyr::mutate(
-        `%germin`       = as.numeric(`%germin`),
-        YearsDifference = as.numeric(YearsDifference),
-        nongerm         = `Number sown` - `Number germin`
-      )
-    
-    if (nrow(sub) < 3 || length(unique(sub$YearsDifference)) < 2) {
-      skips_bystr_gb[[length(skips_bystr_gb)+1]] <-
-        data.frame(Family=fam, TaxonName=sp, AcquisitionNum=acc,
-                   StoreDryCode=stor, reason=sprintf("n=%d or too few distinct years", nrow(sub)))
-      next
-    }
-    
-    m <- try(fit_probit_robust(sub), silent = TRUE)
-    if (inherits(m, "try-error")) {
-      skips_bystr_gb[[length(skips_bystr_gb)+1]] <-
-        data.frame(Family=fam, TaxonName=sp, AcquisitionNum=acc,
-                   StoreDryCode=stor, reason="robust GLM error")
-    } else {
-      td <- broom::tidy(m); gl <- broom::glance(m)
-      td$Family <- fam; td$TaxonName <- sp; td$AcquisitionNum <- acc; td$StoreDryCode <- stor
-      td$n_obs <- nrow(model.frame(m)); td$AIC <- gl$AIC; td$BIC <- gl$BIC
-      td$deviance <- gl$deviance; td$df_residual <- gl$df.residual
-      glm_rows_bystr_gb[[length(glm_rows_bystr_gb)+1]] <- td
-    }
-  }
-  
-  if (length(glm_rows_bystr_gb)) readr::write_csv(dplyr::bind_rows(glm_rows_bystr_gb),
-                                                  file.path(out_dir_bystr_gb, "p70_glm_per_accession_by_storage_GLOBALbaseline.csv"))
-  if (length(skips_bystr_gb)) readr::write_csv(dplyr::bind_rows(skips_bystr_gb),
-                                               file.path(out_dir_bystr_gb, "p70_glm_skipped_accessions_by_storage_GLOBALbaseline.csv"))
-  
-  message("Done.\n- By-storage (GLOBAL baseline) tables & plots: ", out_dir_bystr_gb)
-  
-  
-  
-  
-  ####OR
-  
-  
-  
-  
-  ### With GLM stats (run this OR the non-GLM version, not both)
+
+  ### With GLM stats 
   #This version defines predictor tables (union column)
   
   # ========= OVERLAY PLOTS (GLOBAL baseline) — drop-in replacement =========
@@ -1852,7 +1591,7 @@ run_rci_global_baseline_plus_army <- function(
   message("Overlay plots saved to: ", plots_dir_overlays)
   
   
-  # ---- GLM table for accession×storage series (unchanged) ----
+  # ---- GLM table for accession×storage series ----
   glm_rows_bystr_gb <- list(); skips_bystr_gb <- list()
   targets_bystr_gb <- support_flags_bystr_gb %>%
     dplyr::filter(supports_storage_interval) %>%
@@ -1901,10 +1640,7 @@ run_rci_global_baseline_plus_army <- function(
   
   
   
-  
-  
-  
-  # ===== Build Chau-style RCI notation from your current outputs =====
+  # ===== Build RCI notation from your current outputs =====
   library(dplyr); library(readr); library(tidyr); library(purrr)
   
   # Inputs already produced by your pipeline:
@@ -1974,7 +1710,7 @@ run_rci_global_baseline_plus_army <- function(
       }
     }) %>% ungroup()
   
-  # Optional: mirror Chau’s “supporting” rule using a >=5y screen
+  # Optional: mirror “supporting” rule using a >=5y screen
   apply_5y_screen <- TRUE
   support_counts <- NULL
   if (apply_5y_screen) {
@@ -2498,7 +2234,9 @@ run_rci_global_baseline_plus_army <- function(
   in_glm_not_pub <- dplyr::anti_join(glm_ids, pub_ids, by = c("Family","TaxonName"))
   
   
-  
+
+
+                 
   
   ############Extras:
   ## ===== RP (Relative Performance) module =====
@@ -2695,33 +2433,16 @@ run_rci_global_baseline_plus_army <- function(
   
   
 run_rci_global_baseline_plus_army(
-  infile_army = "C:/Users/nking/Documents/R/RCI/AYY_Species_Summary_All_with_years_plusArmy.csv"
+  infile_army = "FilePath"                             #<----------- replace with your file path used in first step
 )
   
   
-  # Search/replace is NOT required. We already set `out_dir_main`, `out_dir`, and `out_dir_bystr_gb`
-  # to the new ARMY locations above, so all file.path(...) calls will write to the new folder.
-  
-  # >>> END: YOUR EXISTING PIPELINE <<< 
-  # ============================
- 
-# ============================
-# How to run:
-# ============================
-# run_rci_global_baseline_plus_army(
-#   infile_army = "R/RCI/raw/your_colleague_data.csv"
-# )
-#
-# All outputs will land in:
-#   R/RCI/RCI_outputs/global_baseline_plus_army/...
-#
-# Your original outputs (by_storage_global_baseline) remain untouched.
 
 
 
 
-
-
+####Extra plots#####
+                     
 ###Just run plot section for non-union
 #corrects smooth lines for GLM
 #saves to a new subfolder in global_baseline_plus_army/by_storage_global_baseline
@@ -2972,112 +2693,4 @@ plot_rci_overlays_only(
   subfolder   = "global_baseline_plus_army",
   plots_subdir = "p70_plots_overlays_GLOBALbaseline_glmSmooth"  #need to change at beginning of this function chunk as well when switching/adding subfolders
 )
-
-
-
-
-
-
-##Supporting Cyanea pinnatifida
-## === Quick probe for Cyanea pinnatifida / accession 81021001 ===
-## Run this AFTER run_rci_global_baseline_plus_army()
-
-library(dplyr); library(readr); library(tidyr); library(stringr)
-
-# ---- set species/accession + where the function wrote files
-fam <- "Campanulaceae"
-sp  <- "Cyanea pinnatifida"
-acc <- "81021001"  # keep as character
-root_out <- "RCI_outputs"
-subfolder <- "global_baseline_plus_army"
-out_dir_main <- file.path(root_out, subfolder)
-
-stopifnot(exists(".dat_debug"))
-dat <- .dat_debug
-
-# --- helper: baseline for THIS accession (same ≤5y/“force initial” rule you used)
-baseline_for_one <- function(df, fam, sp, acc, window_years = 5, force_initial_if_two_points = TRUE){
-  d <- df %>%
-    filter(Family==fam, TaxonName==sp, AcquisitionNum==acc) %>%
-    mutate(YearsDifference = suppressWarnings(as.numeric(YearsDifference)),
-           `%germin`       = suppressWarnings(as.numeric(`%germin`))) %>%
-    filter(!is.na(YearsDifference), !is.na(`%germin`)) %>%
-    group_by(YearsDifference) %>%
-    summarise(max_germin = max(`%germin`, na.rm=TRUE), .groups="drop") %>%
-    arrange(YearsDifference)
-  if (!nrow(d)) return(list(baseline_year=NA_real_, baseline_viab=NA_real_, thr=NA_real_))
-  yrs <- sort(unique(d$YearsDifference))
-  earliest <- min(yrs, na.rm=TRUE); upper <- earliest + window_years
-  if (force_initial_if_two_points && length(yrs)==2 && min(yrs) <= 1) {
-    force_year <- if (0 %in% yrs) 0 else 1
-    pick <- d %>% filter(YearsDifference==force_year) %>% arrange(desc(max_germin)) %>% slice(1)
-  } else {
-    cand <- d %>% filter(YearsDifference >= earliest, YearsDifference <= upper)
-    if (!nrow(cand)) cand <- d %>% filter(YearsDifference == earliest)
-    pick <- cand %>% arrange(desc(max_germin), YearsDifference) %>% slice(1)
-  }
-  list(baseline_year = pick$YearsDifference, baseline_viab = pick$max_germin, thr = 0.7 * pick$max_germin)
-}
-
-# --- helper: collapse replicates within year *within storage* (max strategy)
-collapse_by_year_storage <- function(df, fam, sp, acc){
-  df %>%
-    filter(Family==fam, TaxonName==sp, AcquisitionNum==acc) %>%
-    filter(!is.na(YearsDifference),
-           !is.na(`Number sown`), !is.na(`Number germin`),
-           `Number sown`>0, `Number germin`>=0) %>%
-    mutate(p = `Number germin`/`Number sown`) %>%
-    arrange(StoreDryCode, YearsDifference, desc(p), desc(`Number sown`)) %>%
-    group_by(StoreDryCode, YearsDifference) %>% slice(1) %>% ungroup() %>%
-    transmute(StoreDryCode,
-              YearsDifference = as.numeric(YearsDifference),
-              `%germin`       = 100 * (`Number germin`/`Number sown`))
-}
-
-# (1) species-level recollection interval (what we compare against)
-species_rec <- readr::read_csv(
-  file.path(out_dir_main, "p70_species_summary_filtered_with_support_and_CI.csv"),
-  show_col_types = FALSE
-) %>%
-  filter(Family==fam, TaxonName==sp) %>%
-  pull(recollection_interval_years) %>% unique()
-cat("Species recollection interval:", species_rec, "years\n")
-
-# (2) ensure accession has ≥2 distinct test years overall (gate used in your pipeline)
-nyrs <- dat %>%
-  filter(Family==fam, TaxonName==sp, AcquisitionNum==acc, !is.na(YearsDifference)) %>%
-  summarise(nyrs = n_distinct(YearsDifference)) %>% pull(nyrs)
-cat("Accession", acc, "distinct test years:", nyrs, "\n")
-
-# (3) compute this accession’s GLOBAL baseline + threshold
-bl <- baseline_for_one(dat, fam, sp, acc)
-cat("Baseline:", round(bl$baseline_viab,1), "% at year", bl$baseline_year, "→ P70 =", round(bl$thr,1), "%\n")
-
-# (4) pooled (across storages) max year meeting P70 for this accession
-sub_all <- collapse_by_year_storage(dat, fam, sp, acc) %>% filter(StoreDryCode!="Initial")
-my <- sub_all %>% filter(`%germin` >= bl$thr) %>% summarise(mx = ifelse(n()>0, max(YearsDifference, na.rm=TRUE), NA_real_)) %>% pull(mx)
-cat("max_year_meeting_p70 (pooled):", my, "\n")
-
-# (5) classify exactly how the main script would
-margin_years <- 5; eps <- 1e-8
-is_supporting <- is.finite(my) && is.finite(species_rec) && (my + eps >= species_rec)
-pot_simple    <- !is_supporting && is.finite(my) && is.finite(species_rec) &&
-  (my + margin_years >= species_rec) && (my + eps < species_rec)
-
-cat("Supporting at species interval? ", is_supporting, "\n",
-    "Potential (simple within +", margin_years, "y)? ", pot_simple, "\n", sep="")
-
-# (6) extra context dump (latest ≥P70 per storage)
-by_stor <- sub_all %>%
-  group_by(StoreDryCode) %>%
-  summarise(latest_ge_p70 = {
-    ok <- YearsDifference[`%germin` >= bl$thr]
-    if (length(ok)) max(ok, na.rm=TRUE) else NA_real_
-  }, .groups="drop")
-by_stor
-
-
-
-
-
 
